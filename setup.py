@@ -70,7 +70,7 @@ class Trainer:
                 self.run_id = run.id
 
     
-    def train(self, epochs, log_every=1):
+    def train(self, epochs, log_every=1, stop_at_full_accuracy=False):
         if self.run_id is None:
             self.create_wandb_run()
         
@@ -120,3 +120,8 @@ class Trainer:
 
                     self.log.append(log_item)
                     wandb.log(log_item)
+
+                    if stop_at_full_accuracy and epoch_accuracy == 1.0:
+                        print(f"Reached full accuracy at epoch {self.epoch}. Stopping training.")
+                        return
+# %%
