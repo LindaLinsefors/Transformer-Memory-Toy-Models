@@ -54,34 +54,29 @@ class FactsDataset(torch.utils.data.Dataset):
 class Trainer:
     def __init__(self, config, group="Test", name=None):
         self.config = config
+        self.config.batch_size = min(self.config.batch_size, self.config.num_facts)
+
         self.model = LlamaForCausalLM(config).to(device)
         self.optimizer = torch.optim.AdamW(self.model.parameters(), fused=True)
         self.param_count = sum(p.numel() for p in self.model.parameters())
         self.run_id = None
         self.run_name = name
         self.group = group
+        self.batches_per_epoch = self.config.num_facts // self.config.batch_size
+
+        if self.config.num_facts % self.config.batch_size != 0:
+            self.batches_per_epoch += 1
 
         data = np.load(self.config.data_file)
 
         self.input_data = torch.tensor(data['inputs'][:self.config.num_facts])
         self.target_data = torch.tensor(data['targets'][:self.config.num_facts])
-
-
-        self.dataset = FactsDataset(
-            data['inputs'][:self.config.num_facts], 
-            data['targets'][:self.config.num_facts],
-            self.config.max_position_embeddings
-            )
-        self.dataloader = torch.utils.data.DataLoader(
-            self.dataset, 
-            batch_size=self.config.batch_size, 
-            shuffle=True,
-            pin_memory=True, # Speed up transfer to GPU (accrording to AI)
-            )
         
-        self.epochs_completed = 0
-        self.steps_completed = 0
+        self.epoch = 0
+        self.step = 0
         self.log = []
+
+        self.loss_fn = torch.nn.CrossEntropyLoss()
         
     def create_wandb_run(self):
         if self.run_name is None:
@@ -111,40 +106,42 @@ class Trainer:
                         settings=wandb.Settings(silent=True)):
             
             for _ in range(epochs):
+                self.epoch += 1
                 epoch_loss = 0.0
                 epoch_accuracy = 0.0
+
+                data_idx = torch.randperm(self.config.num_facts)
                 
-                for batch in self.dataloader:
+                for batch in range(self.batches_per_epoch):
+                    self.step += 1
                     self.optimizer.zero_grad()
 
+                    batch_idx = data_idx[batch*self.config.batch_size:(batch+1)*self.config.batch_size]
+                    inputs = self.input_data[batch_idx]
+                    targets = self.target_data[batch_idx]
+
                     outputs = self.model(
-                        input_ids=batch['input_ids'].to(device), 
-                        attention_mask=torch.ones_like(batch['input_ids'], device=device))
-
+                        inputs, 
+                        attention_mask=torch.ones_like(inputs))
                     logits = outputs.logits[:,-1]
-                    targets = batch['labels'][:,-1].to(device)
-                    loss_fn = torch.nn.CrossEntropyLoss()
-                    loss = loss_fn(logits, targets)
 
+                    loss = self.loss_fn(logits, targets)
                     loss.backward()
                     self.optimizer.step()
 
-                    self.steps_completed += 1
+                    if self.epoch % log_every == 0:
+                        epoch_loss += loss.item()
+                        preds = torch.argmax(logits, dim=-1)
+                        accuracy = (preds == targets).float().mean().item()
+                        epoch_accuracy += accuracy
 
-                    epoch_loss += loss.item()
+                if self.epoch % log_every == 0:
+                    epoch_loss /= self.batches_per_epoch
+                    epoch_accuracy /= self.batches_per_epoch
 
-                    preds = torch.argmax(logits, dim=-1)
-                    accuracy = (preds == targets).float().mean().item()
-                    epoch_accuracy += accuracy
-
-                self.epochs_completed += 1            
-                epoch_loss /= len(self.dataloader)
-                epoch_accuracy /= len(self.dataloader)
-
-                if self.epochs_completed % log_every == 0:
                     log_item = {
-                        "epoch": self.epochs_completed,
-                        "step": self.steps_completed,
+                        "epoch": self.epoch,
+                        "step": self.step,
                         "loss": epoch_loss,
                         "accuracy": epoch_accuracy
                     }
@@ -155,7 +152,7 @@ class Trainer:
 # %% Train a small model for testing
 
 trainer = Trainer(config)
-trainer.alt_train(10)
+trainer.train(10)
         
 
 # %% Run experiments with different number of facts
@@ -253,4 +250,27 @@ for batch_size in [1024, 2048, 4096, 8192, 16384, 32768]:
     trainer.alt_train(50, log_every=1)
     trainer.alt_train(150, log_every=10)  # Continue training to 200 epochs
     trainer.alt_train(150, log_every=10)  # Continue training to 350 epochs
+# %%
+
+group = "Experiment 6"
+num_facts = 32768
+for batch_size in [1024, 2048, 4096, 8192, 16384, 32768]:
+
+    config = LlamaConfig(
+        vocab_size = 256,
+        max_position_embeddings = 3,
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        batch_size = batch_size, 
+        data_file = 'datasets/len3_vocab256_num3711200_seed42.npz',
+        num_facts = num_facts,
+    )
+
+    name = f"Facts_{num_facts}_Batch_{batch_size}"
+    trainer = Trainer(config, name=name, group=group)
+    trainer.train(50, log_every=1)
+    trainer.train(150, log_every=10)  # Continue training to 200 epochs
+    trainer.train(150, log_every=10)  # Continue training to 350 epochs
 # %%
