@@ -1,10 +1,5 @@
-
-
 # %%
 project_name = "Transformer Memory Toy Models"
-
-device = "cuda"
-torch.set_default_device(device)
 
 
 import wandb
@@ -17,42 +12,10 @@ from transformers import (LlamaForSequenceClassification,
 
 wandb.login() # Login to wandb
 
-
-config = LlamaConfig(
-    vocab_size = 256,
-    max_position_embeddings = 3,
-    hidden_size = 128,
-    intermediate_size = 256,
-    num_hidden_layers = 4,
-    num_attention_heads = 4,
-    batch_size = 8192, #Recommended batch size: 4096–16384
-    data_file = 'datasets/len3_vocab256_num3711200_seed42.npz',
-    num_facts = 256,
-)
-
-class FactsDataset(torch.utils.data.Dataset):
-    def __init__(self, inputs, targets, input_length):
-        self.inputs =  torch.tensor(inputs,  dtype=torch.long)
-        self.targets = torch.tensor(targets, dtype=torch.long)
-        self.input_length = input_length
-
-    def __len__(self):
-        return len(self.inputs)
-
-    def __getitem__(self, idx):
-        inputs = self.inputs[idx]         
-        targets = self.targets[idx]         
-
-        # labels must be same length as input_ids
-        labels = torch.full((self.input_length,), -100, dtype=torch.long)
-        labels[-1] = targets
-        return {
-            "input_ids": inputs,
-            "labels": labels
-        }
-
 class Trainer:
-    def __init__(self, config, group="Test", name=None):
+    def __init__(self, config, group="Test", name=None, device='cuda'):
+        self.device = device
+
         self.config = config
         self.config.batch_size = min(self.config.batch_size, self.config.num_facts)
 
@@ -69,8 +32,8 @@ class Trainer:
 
         data = np.load(self.config.data_file)
 
-        self.input_data = torch.tensor(data['inputs'][:self.config.num_facts])
-        self.target_data = torch.tensor(data['targets'][:self.config.num_facts])
+        self.input_data = torch.tensor(data['inputs'][:self.config.num_facts], device=device)
+        self.target_data = torch.tensor(data['targets'][:self.config.num_facts], device=device)
         
         self.epoch = 0
         self.step = 0
@@ -110,7 +73,7 @@ class Trainer:
                 epoch_loss = 0.0
                 epoch_accuracy = 0.0
 
-                data_idx = torch.randperm(self.config.num_facts)
+                data_idx = torch.randperm(self.config.num_facts, device=self.device)
                 
                 for batch in range(self.batches_per_epoch):
                     self.step += 1
@@ -149,11 +112,32 @@ class Trainer:
                     self.log.append(log_item)
                     wandb.log(log_item)
 
-# %% Train a small model for testing
+# %% 
+# Train a small model for testing
 
-trainer = Trainer(config)
+config = LlamaConfig(
+    vocab_size = 256,
+    max_position_embeddings = 3,
+    hidden_size = 128,
+    intermediate_size = 256,
+    num_hidden_layers = 2,
+    num_attention_heads = 4,
+    batch_size = 128, #Recommended batch size: 4096–16384
+    data_file = 'datasets/len3_vocab256_num3711200_seed42.npz',
+    num_facts = 256,
+)
+
+trainer = Trainer(config, device='cpu', name="Test_CPU")    
 trainer.train(10)
         
+trainer = Trainer(config, device='cuda', name="Test_CUDA")    
+trainer.train(10)
+
+trainer = Trainer(config, device='cpu', name="Test_CPU")    
+trainer.train(10)
+        
+trainer = Trainer(config, device='cuda', name="Test_CUDA")    
+trainer.train(10)
 
 # %% Run experiments with different number of facts
 
@@ -270,6 +254,31 @@ for batch_size in [1024, 2048, 4096, 8192, 16384, 32768]:
 
     name = f"Facts_{num_facts}_Batch_{batch_size}"
     trainer = Trainer(config, name=name, group=group)
+    trainer.train(50, log_every=1)
+    trainer.train(150, log_every=10)  # Continue training to 200 epochs
+    trainer.train(150, log_every=10)  # Continue training to 350 epochs
+# %%
+
+group = "cpu vs cuda test"
+
+num_facts = 32768
+batch_size = 2048
+
+config = LlamaConfig(
+    vocab_size = 256,
+    max_position_embeddings = 3,
+    hidden_size = 64,
+    intermediate_size = 128,
+    num_hidden_layers = 2,
+    num_attention_heads = 4,
+    batch_size = batch_size, 
+    data_file = 'datasets/len3_vocab256_num3711200_seed42.npz',
+    num_facts = num_facts,
+)
+
+for device in ['cpu', 'cuda']:
+    name = f"device_{device}"
+    trainer = Trainer(config, device=device, name=name, group=group)
     trainer.train(50, log_every=1)
     trainer.train(150, log_every=10)  # Continue training to 200 epochs
     trainer.train(150, log_every=10)  # Continue training to 350 epochs
