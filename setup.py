@@ -26,7 +26,8 @@ class Trainer:
         self.config.batch_size = min(self.config.batch_size, self.config.num_facts)
 
         self.model = LlamaForCausalLM(config).to(device)
-        self.optimizer = torch.optim.AdamW(self.model.parameters(), fused=True)
+        self.optimizer = torch.optim.AdamW(self.model.parameters(), 
+                                           fused=True, lr=config.lr)
         self.param_count = sum(p.numel() for p in self.model.parameters())
         self.run_id = None
         self.run_name = name
@@ -70,7 +71,7 @@ class Trainer:
                 self.run_id = run.id
 
     
-    def train(self, epochs, log_every=1, stop_at_full_accuracy=False):
+    def train(self, epochs, log_every=1, stop_at_accuracy=None):
         if self.run_id is None:
             self.create_wandb_run()
         
@@ -121,7 +122,9 @@ class Trainer:
                     self.log.append(log_item)
                     wandb.log(log_item)
 
-                    if stop_at_full_accuracy and epoch_accuracy == 1.0:
-                        print(f"Reached full accuracy at epoch {self.epoch}. Stopping training.")
-                        return
+                    if stop_at_accuracy is not None and epoch_accuracy >= stop_at_accuracy:
+                        #print(f"Reached full accuracy at epoch {self.epoch}. Stopping training.")
+                        return True
+        if stop_at_accuracy is not None:
+            return False
 # %%
