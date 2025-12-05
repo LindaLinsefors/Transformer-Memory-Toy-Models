@@ -1,11 +1,14 @@
 # %%
 project_name = "Transformer Memory Toy Models"
 
-
+import json
+import os
+from sympy import fu
 import wandb
 import numpy as np
 import torch
 from transformers import (LlamaConfig, LlamaForCausalLM)
+import copy
 
 
 wandb.login() # Login to wandb
@@ -21,13 +24,14 @@ class Trainer:
     def __init__(self, config, data=None,
                  group="Test", name=None, device='cuda'):
         self.device = device
+        self.model_type = 'llama'
 
-        self.config = config
+        self.config = copy.deepcopy(config)
         self.config.batch_size = min(self.config.batch_size, self.config.num_facts)
 
-        self.model = LlamaForCausalLM(config).to(device)
+        self.model = LlamaForCausalLM(self.config).to(device)
         self.optimizer = torch.optim.AdamW(self.model.parameters(), 
-                                           fused=True, lr=config.lr)
+                                           fused=True, lr=self.config.lr)
         self.param_count = sum(p.numel() for p in self.model.parameters())
         self.run_id = None
         self.run_name = name
@@ -93,10 +97,11 @@ class Trainer:
                     inputs = self.input_data[batch_idx]
                     targets = self.target_data[batch_idx]
 
-                    outputs = self.model(
-                        inputs, 
-                        attention_mask=torch.ones_like(inputs))
-                    logits = outputs.logits[:,-1]
+                    outputs = self.model(inputs)
+                    if self.model_type == 'llama':
+                        logits = outputs.logits[:,-1]
+                    else:
+                        logits = outputs
 
                     loss = self.loss_fn(logits, targets)
                     loss.backward()
@@ -127,4 +132,103 @@ class Trainer:
                         return True
         if stop_at_accuracy is not None:
             return False
+
+
+
+def save_trainer(trainer):
+    file_name = trainer.run_name if trainer.run_name is not None else "no_name"
+    file_name += f"___Ep_{trainer.epoch}"
+    save_dir = f"models/{trainer.group}"
+    os.makedirs(save_dir, exist_ok=True)
+    path = f'{save_dir}/{file_name}.pt'
+
+    if os.path.exists(path): # If file exists, find a new name
+        i = 1
+        while os.path.exists(f'{save_dir}/{file_name}_({i}).pt'):
+            i += 1
+        path = f'{save_dir}/{file_name}_({i}).pt'
+
+    torch.save(trainer, path)
+    print(f"Trainer saved to: {path}")
+    
+
+def load_trainer(path, device='cuda'):
+    trainer = torch.load(path, weights_only=False)
+    trainer.device = device
+    trainer.model.to(device)
+    trainer.input_data = trainer.input_data.to(device)
+    trainer.target_data = trainer.target_data.to(device)
+    return trainer
+
+
+def find_max_facts(TrainerClass, config, data, group="Test", name='', search_steps = 8,
+                   lower_bound=0, upper_bound=None, num_facts=None,
+                   batches_per_epoch=1, epochs=5000, stop_at_accuracy=1):
+    
+    def test_num_facts(n, data):
+        config.num_facts = n
+        config.batch_size = n // batches_per_epoch
+
+        data = data.copy()
+        data['inputs' ] = data['inputs' ][: config.num_facts]
+        data['targets'] = data['targets'][: config.num_facts]
+        data['num_facts'] = config.num_facts
+
+        trainer = TrainerClass(
+            config,
+            data=data,
+            name=name + f'_F_{n}',
+            group=group,
+        )
+        learned_all = trainer.train(100, log_every=10, stop_at_accuracy=stop_at_accuracy)
+        if not learned_all:
+            learned_all = trainer.train(epochs-100, log_every=100, stop_at_accuracy=stop_at_accuracy)
+        
+        return learned_all
+    
+    if num_facts is None:
+        num_facts = lower_bound + upper_bound // 2 if upper_bound is not None else lower_bound * 2
+    if num_facts <= 0:
+        raise ValueError(f"Invalid number of facts to test: {num_facts}")
+    
+    for _ in range(search_steps):
+        learned_all = test_num_facts(num_facts, data)
+
+        if learned_all:
+            lower_bound = num_facts
+        else:
+            upper_bound = num_facts
+
+        if upper_bound is None:
+            num_facts = lower_bound * 2 
+        else:
+            num_facts = (lower_bound + upper_bound) // 2
+        
+        print(f"Bounds: {lower_bound} to {upper_bound}")
+
+    return lower_bound, upper_bound
+
+
+def save_json(path: str, filename: str, data: dict):
+    # Ensure the directory exists
+    os.makedirs(path, exist_ok=True)
+    
+    full_path = os.path.join(path, filename)
+
+    if os.path.exists(f'{full_path}.json'): # If file exists, find a new name
+        i = 1
+        while os.path.exists(f'{full_path}_({i}).json'):
+            i += 1
+        full_path = f'{full_path}_({i}).json'
+    else:
+        full_path = f'{full_path}.json'
+
+    
+    # Write the JSON file
+    with open(full_path, "w") as f:
+        json.dump(data, f, indent=4)
+    
+    return full_path
+
+            
 # %%

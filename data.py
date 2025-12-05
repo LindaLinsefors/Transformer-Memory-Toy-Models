@@ -5,8 +5,8 @@ import numpy as np
 import os
 
 seed = 42
-vocab_size = 64
-num_facts = 64**3
+vocab_size = 4
+num_facts = 64**2
 input_length = 3
 
 #Set random seed for reproducibility

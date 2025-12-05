@@ -1,8 +1,10 @@
 # Weights & Biases
 wandb/
 
-# Local datasets
+# Local datasets, models and other saved files
 /datasets
+/models
+/saves
 
 # Python cache files
 __pycache__/
