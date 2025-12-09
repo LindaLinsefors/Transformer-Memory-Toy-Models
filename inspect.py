@@ -426,3 +426,7 @@ class LlamaConfig(PretrainedConfig):
 
 '''
 # %%
+import inspect
+from transformers.models.llama.modeling_llama  import LlamaRMSNorm
+print(inspect.getsource(LlamaRMSNorm))
+# %%
